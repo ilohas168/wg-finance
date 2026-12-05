@@ -13,7 +13,7 @@ const CATEGORIES = ["Food", "Drink", "Toiletries", "Household", "General"];
 const METHODS = ["Twint", "Bank Transfer", "Cash"];
 const REFRESH_AFTER_MS = 60_000;
 // Shown in Settings so you can check the phone runs the latest version.
-const APP_VERSION = "16";
+const APP_VERSION = "17";
 
 const S = {
   token: localStorage.getItem("wg.token"),
@@ -22,7 +22,7 @@ const S = {
   loadedAt: 0,
   loading: false,
   offline: false,
-  // who: "all", "mine" (receipts with a share for me) or "paid:<name>"
+  // who: "all", "for:<name>" (receipts with a share for that person) or "paid:<name>"
   receiptsFilter: { month: thisMonth(), search: "", who: "all" },
   statsMonth: thisMonth(),
   statsScope: null, // a roommate's name, or "all" for the household; default: me
@@ -494,7 +494,7 @@ function filteredReceipts() {
   const out = [];
   for (const r of S.data.receipts) {
     if (!words.length && f.month !== "all" && !(r.date || "").startsWith(f.month)) continue;
-    if (f.who === "mine" && !(me && (r.shares[me] || 0) > 0.004)) continue;
+    if (f.who.startsWith("for:") && !((r.shares[f.who.slice(4)] || 0) > 0.004)) continue;
     if (f.who.startsWith("paid:") && r.payer !== f.who.slice(5)) continue;
     let matches = [];
     if (words.length) {
@@ -521,11 +521,11 @@ function receiptsListHtml() {
       ? `Nothing found for “${esc(f.search.trim())}” in any month.`
       : "No receipts here. Try another month or filter."}</div>`;
   }
-  const mine = f.who === "mine" && me;
-  const total = found.reduce((sum, { receipt: r }) => sum + cents(mine ? r.shares[me] : r.total), 0) / 100;
+  const forWho = f.who.startsWith("for:") ? f.who.slice(4) : null;
+  const total = found.reduce((sum, { receipt: r }) => sum + cents(forWho ? r.shares[forWho] : r.total), 0) / 100;
   const similar = found.some(({ matches }) => matches.some((m) => m.startsWith("≈")));
   let html = `<div class="muted small" style="margin:12px 4px 0">${searching ? "Searching all months · " : ""}${found.length} receipt(s) · ${
-    mine ? "your share " : ""}<b>${chf(total)}</b>${similar ? " · ≈ = similar spelling" : ""}</div>`;
+    !forWho ? "" : forWho === me ? "your share " : `${esc(forWho)}'s share `}<b>${chf(total)}</b>${similar ? " · ≈ = similar spelling" : ""}</div>`;
   let day = null;
   let open = false;
   for (const { receipt: r, matches } of found) {
@@ -535,9 +535,15 @@ function receiptsListHtml() {
       html += `<div class="day-header">${esc(dayLabel(r.date))}</div><div class="list">`;
       open = true;
     }
-    html += receiptRow(r, false, { matches, shareOf: mine ? me : null });
+    html += receiptRow(r, false, { matches, shareOf: forWho });
   }
   return html + (open ? `</div>` : "");
+}
+
+// Roommates with the logged-in person first.
+function byMeFirst() {
+  const me = S.data.me;
+  return ROOMMATES.includes(me) ? [me, ...ROOMMATES.filter((n) => n !== me)] : ROOMMATES;
 }
 
 function receiptsScreen() {
@@ -548,8 +554,8 @@ function receiptsScreen() {
       <input class="search" type="search" placeholder="Search store or item (all months)…" value="${esc(f.search)}" data-bind="receipts-search" enterkeyhint="search">
       <div class="chips">${[
         ["all", "All"],
-        ...(S.data.me ? [["mine", "For me"]] : []),
-        ...ROOMMATES.map((n) => [`paid:${n}`, n === S.data.me ? "Paid by me" : `Paid by ${n}`]),
+        ...byMeFirst().map((n) => [`for:${n}`, n === S.data.me ? "For me" : `For ${n}`]),
+        ...byMeFirst().map((n) => [`paid:${n}`, n === S.data.me ? "Paid by me" : `Paid by ${n}`]),
       ].map(([v, label]) => `<button class="chip ${f.who === v ? "on" : ""}" data-action="receipts-who" data-who="${v}">${esc(label)}</button>`).join("")}</div>
     </div>
     <div id="receipts-list">${receiptsListHtml()}</div>`;
