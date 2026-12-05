@@ -13,7 +13,7 @@ const CATEGORIES = ["Food", "Drink", "Toiletries", "Household", "General"];
 const METHODS = ["Twint", "Bank Transfer", "Cash"];
 const REFRESH_AFTER_MS = 60_000;
 // Shown in Settings so you can check the phone runs the latest version.
-const APP_VERSION = "15";
+const APP_VERSION = "16";
 
 const S = {
   token: localStorage.getItem("wg.token"),
@@ -429,9 +429,60 @@ function searchWords(query) {
   return query.split(/\s+/).map(normalize).filter(Boolean);
 }
 
-function matchesAll(text, words) {
-  const hay = normalize(text);
-  return words.every((w) => hay.includes(w));
+function tokens(text) {
+  return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+// Edit distance (insert, delete, replace, or swap two neighbouring letters),
+// stopping early once it is over `max`.
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev2 = null;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      let d = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, prev2[j - 2] + 1);
+      cur.push(d);
+      rowMin = Math.min(rowMin, d);
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// How many typos a search word may contain and still match.
+function allowedTypos(word) {
+  return word.length <= 3 ? 0 : word.length <= 7 ? 1 : 2;
+}
+
+// 2 = the word appears exactly, 1 = a word in the text is spelled nearly the
+// same (e.g. "yakult" finds the misread "Vakult"), 0 = no match.
+function wordScore(word, text) {
+  if (normalize(text).includes(word)) return 2;
+  const max = allowedTypos(word);
+  if (!max) return 0;
+  for (const t of tokens(text)) {
+    if (editDistance(word, t, max) <= max) return 1;
+    // Still typing: "vakul" should find "yakult" too.
+    if (word.length >= 5 && t.length > word.length && editDistance(word, t.slice(0, word.length), max) <= max) return 1;
+  }
+  return 0;
+}
+
+// Every word must match; the score is the weakest word's (2 exact, 1 similar).
+function matchScore(text, words) {
+  let score = 2;
+  for (const w of words) {
+    score = Math.min(score, wordScore(w, text));
+    if (!score) return 0;
+  }
+  return score;
 }
 
 // Returns [{ receipt, matches }]. A search looks through ALL months, so an
@@ -447,9 +498,12 @@ function filteredReceipts() {
     if (f.who.startsWith("paid:") && r.payer !== f.who.slice(5)) continue;
     let matches = [];
     if (words.length) {
-      matches = r.items.map((i) => i.name).filter((name) => matchesAll(name, words));
-      const hit = matches.length || matchesAll(`${r.store} ${r.notes}`, words)
-        || matchesAll(`${r.store} ${r.items.map((i) => `${i.name} ${i.category}`).join(" ")}`, words);
+      const scored = r.items.map((i) => [i.name, matchScore(i.name, words)]).filter(([, sc]) => sc);
+      // Exact item matches first; similar spellings are marked with ≈.
+      scored.sort((a, b) => b[1] - a[1]);
+      matches = [...new Set(scored.map(([name, sc]) => (sc === 2 ? name : `≈ ${name}`)))];
+      const hit = matches.length || matchScore(`${r.store} ${r.notes}`, words)
+        || matchScore(`${r.store} ${r.items.map((i) => `${i.name} ${i.category}`).join(" ")}`, words);
       if (!hit) continue;
     }
     out.push({ receipt: r, matches });
@@ -469,8 +523,9 @@ function receiptsListHtml() {
   }
   const mine = f.who === "mine" && me;
   const total = found.reduce((sum, { receipt: r }) => sum + cents(mine ? r.shares[me] : r.total), 0) / 100;
+  const similar = found.some(({ matches }) => matches.some((m) => m.startsWith("≈")));
   let html = `<div class="muted small" style="margin:12px 4px 0">${searching ? "Searching all months · " : ""}${found.length} receipt(s) · ${
-    mine ? "your share " : ""}<b>${chf(total)}</b></div>`;
+    mine ? "your share " : ""}<b>${chf(total)}</b>${similar ? " · ≈ = similar spelling" : ""}</div>`;
   let day = null;
   let open = false;
   for (const { receipt: r, matches } of found) {
