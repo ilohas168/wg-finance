@@ -13,7 +13,7 @@ const CATEGORIES = ["Food", "Drink", "Toiletries", "Household", "General"];
 const METHODS = ["Twint", "Bank Transfer", "Cash"];
 const REFRESH_AFTER_MS = 60_000;
 // Shown in Settings so you can check the phone runs the latest version.
-const APP_VERSION = "17";
+const APP_VERSION = "18";
 
 const S = {
   token: localStorage.getItem("wg.token"),
@@ -105,6 +105,9 @@ async function api(path, { method = "GET", body, form } = {}) {
     logout("Your login expired. Please log in again.");
     throw new Error("Please log in again.");
   }
+  if (res.status === 401 && !S.token && path === "/api/state") {
+    location.hash = "#/login"; // guest view is switched off on the server
+  }
   if (!res.ok) {
     const detail = payload?.detail;
     const message = Array.isArray(detail) ? detail.map((d) => d.msg).join(", ") : detail;
@@ -114,7 +117,7 @@ async function api(path, { method = "GET", body, form } = {}) {
 }
 
 async function load(fresh = false) {
-  if (!S.token || S.loading) return;
+  if (S.loading) return;
   S.loading = true;
   renderRefreshing();
   try {
@@ -125,22 +128,28 @@ async function load(fresh = false) {
   } catch (err) {
     // Keep showing the last saved data; say why it couldn't refresh.
     S.offline = Boolean(S.data) && err.message.startsWith("No connection");
-    if (S.token) toast(err.message, true);
+    toast(err.message, true);
   } finally {
     S.loading = false;
     render();
   }
 }
 
+// Back to the guest view (read-only).
 function logout(message) {
   S.token = null; S.name = null; S.data = null;
   localStorage.removeItem("wg.token");
   localStorage.removeItem("wg.name");
   localStorage.removeItem("wg.state");
-  location.hash = "";
+  location.hash = message ? "#/login" : "#/home";
   render();
   if (message) toast(message, true);
+  load();
 }
+
+// Guests can look at everything; adding, editing and paybacks need a login.
+const isGuest = () => !S.token;
+const WRITE_SCREENS = new Set(["add", "scan", "editor", "edit"]);
 
 // ------------------------------------------------------------------------- //
 // Toasts & bottom sheets                                                     //
@@ -223,7 +232,8 @@ function nav(active) {
   return `<nav class="nav">
     ${link("home", "🏠", "Home")}
     ${link("receipts", "🧾", "Receipts")}
-    <a href="#/add" aria-label="Add"><span class="add">+</span></a>
+    ${isGuest() ? `<a href="#/login" aria-label="Log in"><span class="add">🔑</span></a>`
+      : `<a href="#/add" aria-label="Add"><span class="add">+</span></a>`}
     ${link("balances", "⚖️", "Balances")}
     ${link("stats", "📊", "Stats")}
   </nav>`;
@@ -234,9 +244,12 @@ function topbar(title, sub = "", right = "") {
 }
 
 function render() {
-  if (!S.token) { app.innerHTML = loginScreen(); return; }
-  if (!S.data) { app.innerHTML = `<div class="boot"><div class="spinner"></div></div>`; return; }
   const r = route();
+  if (r.name === "login" || (isGuest() && WRITE_SCREENS.has(r.name))) {
+    app.innerHTML = loginScreen(r.name !== "login");
+    return;
+  }
+  if (!S.data) { app.innerHTML = `<div class="boot"><div class="spinner"></div></div>`; return; }
   const screens = {
     home: homeScreen, receipts: receiptsScreen, receipt: () => receiptScreen(r.arg),
     add: addScreen, scan: scanScreen, editor: editorScreen, edit: () => startEdit(r.arg),
@@ -260,17 +273,20 @@ function renderRefreshing() {
 // Login                                                                      //
 // ------------------------------------------------------------------------- //
 
-function loginScreen() {
+function loginScreen(needed = false) {
   return `<form class="login" data-form="login">
     <img class="logo" src="/icons/icon.svg" alt="">
     <h1>WG Finance</h1>
-    <p class="muted" style="margin:0 0 24px">Shared receipts, fair splits, and who owes whom.</p>
+    <p class="muted" style="margin:0 0 24px">${needed
+      ? "Log in to add or change receipts and paybacks."
+      : "Log in to add receipts, edit them and record paybacks."}</p>
     <div class="stack">
       <label class="field"><span>Username</span><input class="input" name="username" autocomplete="username" autocapitalize="none" required></label>
       <label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
       <button class="btn primary" type="submit">Log in</button>
     </div>
     <p class="muted small" style="margin-top:16px">You stay logged in on this phone. Forgot your password? Ask Shin.</p>
+    <a class="btn ghost" href="#/home" style="margin-top:8px">👀 Continue as guest</a>
   </form>`;
 }
 
@@ -283,9 +299,10 @@ async function submitLogin(form) {
     S.token = res.token; S.name = res.name;
     localStorage.setItem("wg.token", res.token);
     localStorage.setItem("wg.name", res.name);
+    S.data = null; // reload as the logged-in person ("me", your balance)
     location.hash = "#/home";
     render();
-    await load();
+    await load(true);
   } catch (err) {
     toast(err.message, true);
     button.disabled = false;
@@ -317,7 +334,7 @@ function settleRows(steps, withButtons = true) {
       <span class="pair">${avatar(s.from, "sm")}${avatar(s.to, "sm")}</span>
       <div class="grow"><div class="title">${esc(s.from)} → ${esc(s.to)}</div>
         <div class="amount">${chf(s.amount)}</div></div>
-      ${withButtons ? `<button class="btn small outline" data-action="settle" data-from="${esc(s.from)}" data-to="${esc(s.to)}" data-amount="${s.amount}" aria-label="Record that ${esc(s.from)} paid ${esc(s.to)}">Paid…</button>` : ""}
+      ${withButtons && !isGuest() ? `<button class="btn small outline" data-action="settle" data-from="${esc(s.from)}" data-to="${esc(s.to)}" data-amount="${s.amount}" aria-label="Record that ${esc(s.from)} paid ${esc(s.to)}">Paid…</button>` : ""}
     </div>`).join("");
 }
 
@@ -353,9 +370,10 @@ function homeScreen() {
       <div class="value amount ${cls}">${chf(Math.abs(bal))}</div><div class="note">${note}</div></a>`;
   }
   const recent = d.receipts.slice(0, 5);
-  return `${topbar(`Hi ${S.name || ""} 👋`, new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }),
+  return `${topbar(isGuest() ? "WG Finance" : `Hi ${S.name || ""} 👋`, new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }),
       `<div class="row" style="gap:8px"><button class="icon-btn" data-action="refresh" aria-label="Refresh">↻</button>
        <a class="icon-btn" href="#/settings" aria-label="Settings">⚙️</a></div>`)}
+    ${isGuest() ? `<a class="banner info guest-banner" href="#/login">👀 Guest view — you can look around. <b>Log in</b> to add or edit receipts ›</a>` : ""}
     ${hero}
     <div class="grid-2" style="margin-top:10px">
       ${balanceTile}
@@ -367,7 +385,7 @@ function homeScreen() {
     ${d.settle_up.length ? `<div class="list">${settleRows(d.settle_up)}</div>` : `<div class="card muted">Everyone is square 🎉</div>`}
     <div class="section-title row" style="justify-content:space-between"><span>Recent</span><a href="#/receipts" class="small" style="text-transform:none;letter-spacing:0">See all</a></div>
     ${recent.length ? `<div class="list">${recent.map((r) => receiptRow(r)).join("")}</div>`
-      : `<div class="card empty"><div class="big">🧾</div>No receipts yet. Tap + to add one.</div>`}`;
+      : `<div class="card empty"><div class="big">🧾</div>No receipts yet.${isGuest() ? "" : " Tap + to add one."}</div>`}`;
 }
 
 // ------------------------------------------------------------------------- //
@@ -570,7 +588,7 @@ function receiptScreen(id) {
       <div class="total num">${chf(r.total)}</div>
       <div class="muted">${esc(dayLabel(r.date))} · paid by <b>${esc(r.payer || r.raw_payer || "unknown")}</b></div>
     </div>
-    ${r.mismatch ? `<div class="banner warn" style="margin-top:12px">⚠ The items add up to ${chf(r.items_total)}, not ${chf(r.total)} (${signed(r.items_total - r.total)}). Tap Edit to fix the items or the total.</div>` : ""}
+    ${r.mismatch ? `<div class="banner warn" style="margin-top:12px">⚠ The items add up to ${chf(r.items_total)}, not ${chf(r.total)} (${signed(r.items_total - r.total)}). ${isGuest() ? "" : "Tap Edit to fix the items or the total."}</div>` : ""}
     ${!r.payer ? `<div class="banner bad" style="margin-top:12px">Payer “${esc(r.raw_payer)}” isn't a roommate, so this receipt is left out of balances. Edit it to choose who paid.</div>` : ""}
     <div class="section-title">Who pays what</div>
     <div class="card"><div class="shares">${ROOMMATES.map((n) =>
@@ -583,10 +601,11 @@ function receiptScreen(id) {
     </div>
     ${r.header_discount ? `<div class="card" style="margin-top:10px"><div class="kv"><span class="k">Receipt discount</span><span class="num">−${chf(r.header_discount)}</span></div></div>` : ""}
     ${r.notes ? `<div class="card muted small" style="margin-top:10px">${esc(r.notes)}</div>` : ""}
-    <div class="grid-2" style="margin-top:20px">
+    ${isGuest() ? `<a class="btn ghost" href="#/login" style="margin-top:20px">🔑 Log in to edit or delete</a>`
+      : `<div class="grid-2" style="margin-top:20px">
       <a class="btn" href="#/edit/${encodeURIComponent(r.id)}">✏️ Edit</a>
       <button class="btn danger" data-action="delete" data-id="${esc(r.id)}">🗑 Delete</button>
-    </div>`;
+    </div>`}`;
 }
 
 // ------------------------------------------------------------------------- //
@@ -882,12 +901,12 @@ function balancesScreen() {
       <div class="kv"><span class="k"><b>= Balance</b></span><b class="num">${signed(d.balances[n])}</b></div></div>`;
   }).join("");
   return `${topbar("Balances", "Who owes whom right now", `<button class="icon-btn" data-action="refresh" aria-label="Refresh">↻</button>`)}
-    ${Math.abs(d.unallocated) > 0.009 ? `<button class="banner warn banner-btn" data-action="receipts-sheet" data-period="all" data-mismatch="1" style="margin-bottom:10px">⚠ ${((n) => n === 1 ? "1 receipt doesn't" : `${n} receipts don't`)(d.receipts.filter((r) => r.mismatch).length)} add up to the total (${chf(Math.abs(d.unallocated))} unassigned). <b>Tap to fix ›</b></button>` : ""}
+    ${Math.abs(d.unallocated) > 0.009 ? `<button class="banner warn banner-btn" data-action="receipts-sheet" data-period="all" data-mismatch="1" style="margin-bottom:10px">⚠ ${((n) => n === 1 ? "1 receipt doesn't" : `${n} receipts don't`)(d.receipts.filter((r) => r.mismatch).length)} add up to the total (${chf(Math.abs(d.unallocated))} unassigned). <b>${isGuest() ? "Tap to see" : "Tap to fix"} ›</b></button>` : ""}
     <div class="list">${cards}</div>
     <div class="section-title">Settle up</div>
-    ${d.settle_up.length ? `<div class="list">${settleRows(d.settle_up)}</div><p class="muted small" style="margin:8px 4px">Tap “Paid” after sending the money — it's recorded and balances update.</p>`
+    ${d.settle_up.length ? `<div class="list">${settleRows(d.settle_up)}</div><p class="muted small" style="margin:8px 4px">${isGuest() ? "Log in to record a payback." : "Tap “Paid” after sending the money — it's recorded and balances update."}</p>`
       : `<div class="card muted">Everyone is square 🎉</div>`}
-    <button class="btn" data-action="settle" style="margin-top:10px">💸 Record another payback</button>
+    ${isGuest() ? "" : `<button class="btn" data-action="settle" style="margin-top:10px">💸 Record another payback</button>`}
     <div class="section-title">Payback history</div>
     ${d.settlements.length ? `<div class="list">${d.settlements.slice(0, 30).map((s) => `<div class="list-item" style="cursor:default">
         <span class="pair">${avatar(s.from, "sm")}${avatar(s.to, "sm")}</span>
@@ -1070,10 +1089,10 @@ function receiptsSheet(period, payer, onlyMismatched = false) {
         <div class="grow"><div class="title">${esc(r.store)}</div>
           <div class="meta">${esc(dayLabel(r.date))} · ${esc(r.payer || "⚠ unknown")}${r.mismatch ? " · ⚠" : ""}</div></div>
         <div class="amount">${chf(r.total)}</div></a>
-      <a class="icon-btn" href="#/edit/${encodeURIComponent(r.id)}" aria-label="Edit ${esc(r.store)}">✏️</a>
+      ${isGuest() ? "" : `<a class="icon-btn" href="#/edit/${encodeURIComponent(r.id)}" aria-label="Edit ${esc(r.store)}">✏️</a>`}
     </div>`).join("");
   openSheet(`<h2>${onlyMismatched ? "Receipts to fix · " : payer ? `Paid by ${esc(payer)} · ` : "Receipts · "}${esc(monthLabel(period))}</h2>
-    ${onlyMismatched ? `<p class="small muted" style="margin:-6px 0 8px">Their items don't add up to the printed total (or the payer is unknown). Tap ✏️ to fix the items or the total.</p>` : ""}
+    ${onlyMismatched ? `<p class="small muted" style="margin:-6px 0 8px">Their items don't add up to the printed total (or the payer is unknown). ${isGuest() ? "" : "Tap ✏️ to fix the items or the total."}</p>` : ""}
     <p class="muted" style="margin:-6px 0 12px">${list.length} receipt(s) · <b>${chf(total)}</b></p>
     ${list.length ? `<div class="list">${rows}</div>` : `<div class="card empty">No receipts in this period.</div>`}
     <button class="btn" data-action="close-sheet" style="margin-top:12px">Close</button>`);
@@ -1113,7 +1132,7 @@ function statsScreen() {
         <div class="label">Receipts</div><div class="value">${p.receipts} <span class="chev">›</span></div></button>
       <div class="tile"><div class="label">Ø per person</div><div class="value num">${chf(p.total_share / 3)}</div></div>
     </div>
-    ${p.mismatched.length ? `<button class="banner warn banner-btn" data-action="receipts-sheet" data-period="${month}" data-mismatch="1" style="margin-top:10px">⚠ ${p.mismatched.length} receipt(s) here don't add up — “paid” and “share” totals differ. <b>Tap to fix ›</b></button>` : ""}
+    ${p.mismatched.length ? `<button class="banner warn banner-btn" data-action="receipts-sheet" data-period="${month}" data-mismatch="1" style="margin-top:10px">⚠ ${p.mismatched.length} receipt(s) here don't add up — “paid” and “share” totals differ. <b>${isGuest() ? "Tap to see" : "Tap to fix"} ›</b></button>` : ""}
     <div class="section-title">Who spent how much</div>
     <div class="stack">${people}</div>
     <div class="scope-switch">${segButtons("stats-scope", scopeOptions, scope)}</div>
@@ -1151,6 +1170,16 @@ async function loadBackupStatus() {
 }
 
 function settingsScreen() {
+  if (isGuest()) {
+    return `<button class="back" data-action="back">‹ Back</button>
+    ${topbar("Settings")}
+    <div class="card row"><span class="avatar" style="--c:var(--surface-2);color:var(--ink)">👀</span>
+      <div class="grow"><b>Guest</b><div class="muted small">You can look at everything but not change it</div></div></div>
+    <a class="btn primary" href="#/login" style="margin-top:12px">🔑 Log in</a>
+    <div class="section-title">Data</div>
+    <p class="muted small" style="margin:0 4px 8px">App version ${APP_VERSION}</p>
+    <button class="btn" data-action="refresh-now">↻ Reload from Google Sheets</button>`;
+  }
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   return `<button class="back" data-action="back">‹ Back</button>

@@ -135,6 +135,25 @@ def current_user(authorization: str = Header(default="")) -> dict[str, Any]:
     return data
 
 
+def guest_view_enabled() -> bool:
+    """Guests (not logged in) may look at everything but change nothing.
+
+    On by default; set ``GUEST_VIEW=off`` to require a login for viewing too.
+    """
+    return os.environ.get("GUEST_VIEW", "on").strip().lower() not in {"off", "0", "false", "no"}
+
+
+def viewer(authorization: str = Header(default="")) -> Optional[dict[str, Any]]:
+    """FastAPI dependency for read-only routes: the user, or None for a guest.
+
+    A token that is present but invalid is still a 401, so an expired login
+    is noticed instead of silently turning into a guest.
+    """
+    if authorization.removeprefix("Bearer ").strip() or not guest_view_enabled():
+        return current_user(authorization)
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Sheet access with a short cache (all users share one Google quota)           #
 # --------------------------------------------------------------------------- #
@@ -450,9 +469,10 @@ def change_password(body: PasswordIn, user: dict = Depends(current_user)) -> dic
 
 
 @router.get("/state")
-def state(fresh: bool = Query(False), user: dict = Depends(current_user)) -> dict[str, Any]:
+def state(fresh: bool = Query(False), user: Optional[dict] = Depends(viewer)) -> dict[str, Any]:
     data = build_state(*_read_sheets(fresh=fresh))
-    data["me"] = user["n"] if user["n"] in ROOMMATES else None
+    data["me"] = user["n"] if user and user["n"] in ROOMMATES else None
+    data["guest"] = user is None
     return data
 
 
