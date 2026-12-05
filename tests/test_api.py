@@ -85,9 +85,34 @@ def test_busy_login_is_a_503_with_a_friendly_message(sheet, monkeypatch):
     assert "busy" in response.json()["detail"]
 
 
-def test_state_requires_login(sheet):
-    assert TestClient(api.app).get("/api/state").status_code == 401
+def test_guests_can_view_but_not_change_anything(sheet):
+    guest = TestClient(api.app)
+    state = guest.get("/api/state")
+    assert state.status_code == 200
+    assert state.json()["guest"] is True and state.json()["me"] is None
+    receipt = {"date": date.today().isoformat(), "store": "X", "payer": "Shin", "total": 1,
+               "items": [{"name": "a", "line_total": 1}]}
+    assert guest.post("/api/receipts", json=receipt).status_code == 401
+    assert guest.put("/api/receipts/R1", json=receipt).status_code == 401
+    assert guest.delete("/api/receipts/R1").status_code == 401
+    assert guest.post("/api/settlements", json={"from_roommate": "Fabian", "to_roommate": "Shin", "amount": 5}).status_code == 401
+    assert guest.post("/api/parse", files={"file": ("r.jpg", b"x", "image/jpeg")}).status_code == 401
+    assert guest.post("/api/backup").status_code == 401
+    assert guest.get("/api/backup").status_code == 401
+    assert guest.post("/api/password", json={"old_password": "a", "new_password": "bbbbbb"}).status_code == 401
+
+
+def test_a_bad_login_token_is_rejected_not_treated_as_guest(sheet):
     assert TestClient(api.app, headers={"Authorization": "Bearer forged.token"}).get("/api/state").status_code == 401
+
+
+def test_guest_view_can_be_turned_off(sheet, monkeypatch):
+    monkeypatch.setenv("GUEST_VIEW", "off")
+    assert TestClient(api.app).get("/api/state").status_code == 401
+
+
+def test_logged_in_state_is_not_guest(client, sheet):
+    assert client.get("/api/state").json()["guest"] is False
 
 
 def test_cutlery_without_receipt_is_split_three_ways(client, sheet):

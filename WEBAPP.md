@@ -35,6 +35,7 @@ app/services/    shared code: Google Sheets, logins, ledger maths, Groq parser
    | `GOOGLE_CREDENTIALS_JSON_B64` | the base64 service-account JSON (same as in Streamlit secrets) |
    | `GROQ_API_KEY` | your Groq key |
    | `APP_SECRET` | optional — any long random text; signs logins. If absent, one is derived from the secrets above. |
+   | `GUEST_VIEW` | optional — `off` makes viewing need a login too (default: on) |
 
 4. Click **Deploy**. You get a URL like `https://wg-finance.vercel.app`.
 5. On each phone, open the URL, log in once, then install it:
@@ -43,6 +44,14 @@ app/services/    shared code: Google Sheets, logins, ledger maths, Groq parser
 
 Every push to `main` redeploys automatically. Pushes to other branches get
 their own preview URL, so changes can be tried before merging.
+
+## Guest view
+
+The app opens in **guest view**: anyone with the link can look at receipts,
+balances and stats, but cannot change anything. Logging in (🔑 in the tab bar)
+is needed to scan, add, edit or delete receipts, record paybacks, make a backup
+or change a password; the API refuses those without a login. Set `GUEST_VIEW=off`
+in Vercel to require a login for viewing as well.
 
 ## Run locally
 
