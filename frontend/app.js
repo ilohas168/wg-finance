@@ -13,7 +13,7 @@ const CATEGORIES = ["Food", "Drink", "Toiletries", "Household", "General"];
 const METHODS = ["Twint", "Bank Transfer", "Cash"];
 const REFRESH_AFTER_MS = 60_000;
 // Shown in Settings so you can check the phone runs the latest version.
-const APP_VERSION = "14";
+const APP_VERSION = "15";
 
 const S = {
   token: localStorage.getItem("wg.token"),
@@ -22,9 +22,10 @@ const S = {
   loadedAt: 0,
   loading: false,
   offline: false,
-  receiptsFilter: { month: thisMonth(), search: "", payer: "Everyone" },
+  // who: "all", "mine" (receipts with a share for me) or "paid:<name>"
+  receiptsFilter: { month: thisMonth(), search: "", who: "all" },
   statsMonth: thisMonth(),
-  statsScope: "me", // "me" = the logged-in person's numbers, "all" = household
+  statsScope: null, // a roommate's name, or "all" for the household; default: me
   draft: null,
   scan: null,
 };
@@ -296,13 +297,19 @@ async function submitLogin(form) {
 // Home                                                                       //
 // ------------------------------------------------------------------------- //
 
-function receiptRow(r, showDate = true) {
+// opts.matches: item names that matched a search (shown under the store);
+// opts.shareOf: show this person's share as the amount, total underneath.
+function receiptRow(r, showDate = true, opts = {}) {
   const who = r.payer || "⚠ unknown";
+  const share = opts.shareOf ? r.shares[opts.shareOf] || 0 : null;
+  const matches = opts.matches?.length
+    ? `<div class="meta match">🔎 ${esc(opts.matches.slice(0, 2).join(", "))}${opts.matches.length > 2 ? ` +${opts.matches.length - 2}` : ""}</div>` : "";
   return `<a class="list-item" href="#/receipt/${encodeURIComponent(r.id)}">
     ${r.manual ? `<span class="avatar" style="--c:var(--surface-2);color:var(--ink)">✍️</span>` : avatar(r.payer)}
-    <div class="grow"><div class="title">${esc(r.store)}</div>
+    <div class="grow"><div class="title">${esc(r.store)}</div>${matches}
       <div class="meta">${showDate ? `${esc(dayLabel(r.date))} · ` : ""}paid by ${esc(who)}${r.mismatch ? " · ⚠ check items" : ""}</div></div>
-    <div class="amount">${chf(r.total)}</div></a>`;
+    ${share === null ? `<div class="amount">${chf(r.total)}</div>`
+      : `<div style="text-align:right"><div class="amount">${chf(share)}</div><div class="meta">of ${chf(r.total)}</div></div>`}</a>`;
 }
 
 function settleRows(steps, withButtons = true) {
@@ -412,30 +419,68 @@ function monthPicker(target) {
       : "Numbers show CHF spent by the household each month."}</p>`);
 }
 
+// Search text is compared without case, accents, spaces or punctuation, and
+// every word must appear: "yakult", "Yakult 6x6" and "joghurt erdbeer" work.
+function normalize(text) {
+  return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function searchWords(query) {
+  return query.split(/\s+/).map(normalize).filter(Boolean);
+}
+
+function matchesAll(text, words) {
+  const hay = normalize(text);
+  return words.every((w) => hay.includes(w));
+}
+
+// Returns [{ receipt, matches }]. A search looks through ALL months, so an
+// item bought in September is found while December is selected.
 function filteredReceipts() {
   const f = S.receiptsFilter;
-  const q = f.search.trim().toLowerCase();
-  return S.data.receipts.filter((r) =>
-    (f.month === "all" || (r.date || "").startsWith(f.month)) &&
-    (f.payer === "Everyone" || r.payer === f.payer) &&
-    (!q || r.store.toLowerCase().includes(q) || r.items.some((i) => i.name.toLowerCase().includes(q))));
+  const me = S.data.me;
+  const words = searchWords(f.search);
+  const out = [];
+  for (const r of S.data.receipts) {
+    if (!words.length && f.month !== "all" && !(r.date || "").startsWith(f.month)) continue;
+    if (f.who === "mine" && !(me && (r.shares[me] || 0) > 0.004)) continue;
+    if (f.who.startsWith("paid:") && r.payer !== f.who.slice(5)) continue;
+    let matches = [];
+    if (words.length) {
+      matches = r.items.map((i) => i.name).filter((name) => matchesAll(name, words));
+      const hit = matches.length || matchesAll(`${r.store} ${r.notes}`, words)
+        || matchesAll(`${r.store} ${r.items.map((i) => `${i.name} ${i.category}`).join(" ")}`, words);
+      if (!hit) continue;
+    }
+    out.push({ receipt: r, matches });
+  }
+  return out;
 }
 
 function receiptsListHtml() {
-  const list = filteredReceipts();
-  if (!list.length) return `<div class="card empty"><div class="big">🔍</div>No receipts here. Try another month or clear the search.</div>`;
-  const total = list.reduce((s, r) => s + cents(r.total), 0) / 100;
-  let html = `<div class="muted small" style="margin:12px 4px 0">${list.length} receipt(s) · <b>${chf(total)}</b></div>`;
+  const f = S.receiptsFilter;
+  const me = S.data.me;
+  const found = filteredReceipts();
+  const searching = searchWords(f.search).length > 0;
+  if (!found.length) {
+    return `<div class="card empty"><div class="big">🔍</div>${searching
+      ? `Nothing found for “${esc(f.search.trim())}” in any month.`
+      : "No receipts here. Try another month or filter."}</div>`;
+  }
+  const mine = f.who === "mine" && me;
+  const total = found.reduce((sum, { receipt: r }) => sum + cents(mine ? r.shares[me] : r.total), 0) / 100;
+  let html = `<div class="muted small" style="margin:12px 4px 0">${searching ? "Searching all months · " : ""}${found.length} receipt(s) · ${
+    mine ? "your share " : ""}<b>${chf(total)}</b></div>`;
   let day = null;
   let open = false;
-  for (const r of list) {
+  for (const { receipt: r, matches } of found) {
     if (r.date !== day) {
       if (open) html += `</div>`;
       day = r.date;
       html += `<div class="day-header">${esc(dayLabel(r.date))}</div><div class="list">`;
       open = true;
     }
-    html += receiptRow(r, false);
+    html += receiptRow(r, false, { matches, shareOf: mine ? me : null });
   }
   return html + (open ? `</div>` : "");
 }
@@ -445,9 +490,12 @@ function receiptsScreen() {
   return `${topbar("Receipts")}
     <div class="stack">
       ${monthSwitch(f.month, "receipts-month")}
-      <input class="search" type="search" placeholder="Search store or item…" value="${esc(f.search)}" data-bind="receipts-search" enterkeyhint="search">
-      <div class="chips">${["Everyone", ...ROOMMATES].map((p) =>
-        `<button class="chip ${f.payer === p ? "on" : ""}" data-action="receipts-payer" data-payer="${p}">${p === "Everyone" ? "Everyone" : `Paid by ${p}`}</button>`).join("")}</div>
+      <input class="search" type="search" placeholder="Search store or item (all months)…" value="${esc(f.search)}" data-bind="receipts-search" enterkeyhint="search">
+      <div class="chips">${[
+        ["all", "All"],
+        ...(S.data.me ? [["mine", "For me"]] : []),
+        ...ROOMMATES.map((n) => [`paid:${n}`, n === S.data.me ? "Paid by me" : `Paid by ${n}`]),
+      ].map(([v, label]) => `<button class="chip ${f.who === v ? "on" : ""}" data-action="receipts-who" data-who="${v}">${esc(label)}</button>`).join("")}</div>
     </div>
     <div id="receipts-list">${receiptsListHtml()}</div>`;
 }
@@ -861,11 +909,60 @@ async function saveSettlement(button) {
 // Stats                                                                      //
 // ------------------------------------------------------------------------- //
 
-function bars(rows, color) {
+// tap: optional (row) => data-* attributes, making each bar a tappable button.
+function bars(rows, color, tap) {
   const max = Math.max(...rows.map((r) => r.amount), 0.01);
-  return rows.map((r) => `<div class="bar-row"><span class="name">${esc(r.name)}</span>
+  return rows.map((r) => {
+    const inner = `<span class="name">${esc(r.name)}</span>
     <div class="bar"><div style="width:${(r.amount / max) * 100}%;--c:${color}"></div></div>
-    <span class="num small">${nf.format(r.amount)}</span></div>`).join("");
+    <span class="num small">${nf.format(r.amount)}${tap ? ` <span class="chev">›</span>` : ""}</span>`;
+    return tap ? `<button class="bar-row bar-btn" ${tap(r)}>${inner}</button>` : `<div class="bar-row">${inner}</div>`;
+  }).join("");
+}
+
+// Who an item is for, as roommate names.
+function itemPeople(item) {
+  const code = item.beneficiary === "ALL" ? "ABC" : item.beneficiary || "ABC";
+  return ROOMMATES.filter((n) => code.includes(CODE[n]));
+}
+
+// Bottom sheet: every product bought in one category in a period, grouped by
+// product name. For a person, only items they share in, at their part of
+// the price; for the household, the full line totals.
+function categorySheet(category, period, person) {
+  const groups = new Map();
+  let anyDiscount = false;
+  for (const r of S.data.receipts) {
+    if (period !== "all" && !(r.date || "").startsWith(period)) continue;
+    for (const item of r.items) {
+      if ((item.category || "General") !== category) continue;
+      const people = itemPeople(item);
+      if (person && !people.includes(person)) continue;
+      const amount = person ? item.line_total / people.length : item.line_total;
+      if (r.header_discount) anyDiscount = true;
+      const key = normalize(item.name) || "?";
+      const g = groups.get(key) || { name: item.name || "(no name)", amount: 0, buys: [] };
+      g.amount += amount;
+      g.buys.push({ r, amount, qty: item.qty });
+      groups.set(key, g);
+    }
+  }
+  const list = [...groups.values()].sort((a, b) => b.amount - a.amount);
+  const total = list.reduce((sum, g) => sum + g.amount, 0);
+  const rows = list.map((g) => `<details class="product">
+      <summary class="list-item"><div class="grow"><div class="title">${esc(g.name)}</div>
+        <div class="meta">${g.buys.length}× · last ${esc(dayLabel(g.buys[0].r.date))}</div></div>
+        <div class="amount">${chf(g.amount)}</div></summary>
+      ${g.buys.map((b) => `<a class="buy" href="#/receipt/${encodeURIComponent(b.r.id)}">
+        <span>${esc(dayLabel(b.r.date))} · ${esc(b.r.store)}${b.qty !== 1 ? ` · ${+(+b.qty).toFixed(3)}×` : ""}</span>
+        <span class="num">${chf(b.amount)} ›</span></a>`).join("")}
+    </details>`).join("");
+  const whose = !person ? "household" : person === S.data.me ? "your share" : `${person}'s share`;
+  openSheet(`<h2>${esc(category)} · ${esc(monthLabel(period))}</h2>
+    <p class="muted" style="margin:-6px 0 12px">${list.length} product(s) · ${esc(whose)} <b>${chf(total)}</b></p>
+    ${list.length ? `<div class="list">${rows}</div>` : `<div class="card empty">Nothing in this category.</div>`}
+    ${anyDiscount ? `<p class="muted small" style="margin:8px 4px 0">Prices before receipt-wide discounts, so the total can be a little higher than the bar.</p>` : ""}
+    <button class="btn" data-action="close-sheet" style="margin-top:12px">Close</button>`);
 }
 
 function trendChart(endMonth, person = null) {
@@ -896,7 +993,7 @@ function trendChart(endMonth, person = null) {
         </div>
         <div class="lbl">${new Date(y, mm - 1, 1).toLocaleDateString("en-GB", { month: "short" })}</div></div>`;
     }).join("")}</div>
-    <div class="legend">${who.map((n) => `<span><i style="--c:${COLOR[n]}"></i>${esc(person ? `Your share (${n})` : n)}</span>`).join("")}</div>`;
+    <div class="legend">${who.map((n) => `<span><i style="--c:${COLOR[n]}"></i>${esc(!person ? n : n === S.data.me ? `Your share (${n})` : `${n}'s share`)}</span>`).join("")}</div>`;
 }
 
 // Bottom sheet listing every receipt in a period (optionally one payer's),
@@ -925,9 +1022,16 @@ function statsScreen() {
   const month = S.statsMonth;
   const p = S.data.periods[month] || { receipts: 0, total_paid: 0, total_share: 0, people: {}, categories: [], people_categories: {}, stores: [], mismatched: [] };
   const me = S.data.me;
-  const scope = me ? S.statsScope : "all";
-  const personal = scope === "me";
-  const categories = personal ? p.people_categories?.[me] || [] : p.categories;
+  const scope = S.statsScope || me || "all";
+  const person = scope === "all" ? null : scope;
+  const personal = Boolean(person);
+  const whose = !person ? "household" : person === me ? "your share" : `${person}'s share`;
+  const categories = personal ? p.people_categories?.[person] || [] : p.categories;
+  const scopeOptions = [
+    ...(me ? [[me, "Me"]] : []),
+    ...ROOMMATES.filter((n) => n !== me).map((n) => [n, n]),
+    ["all", "Everyone"],
+  ];
   const people = ROOMMATES.map((n) => {
     const x = p.people[n] || { paid: 0, share: 0, receipts_paid: 0 };
     const diff = x.paid - x.share;
@@ -951,11 +1055,14 @@ function statsScreen() {
     ${p.mismatched.length ? `<button class="banner warn banner-btn" data-action="receipts-sheet" data-period="${month}" data-mismatch="1" style="margin-top:10px">⚠ ${p.mismatched.length} receipt(s) here don't add up — “paid” and “share” totals differ. <b>Tap to fix ›</b></button>` : ""}
     <div class="section-title">Who spent how much</div>
     <div class="stack">${people}</div>
-    ${me ? `<div class="scope-switch">${segButtons("stats-scope", [["me", "Mine"], ["all", "Everyone"]], scope)}</div>` : ""}
-    <div class="section-title">Last 6 months · ${personal ? "your share" : "everyone's shares"}</div>
-    <div class="card">${trendChart(month, personal ? me : null)}</div>
-    <div class="section-title">Categories · ${personal ? "your share" : "household"}</div>
-    <div class="card">${categories.length ? bars(categories, personal ? COLOR[me] : "#6250d6") : `<span class="muted">Nothing yet.</span>`}</div>
+    <div class="scope-switch">${segButtons("stats-scope", scopeOptions, scope)}</div>
+    <div class="section-title">Last 6 months · ${person ? esc(whose) : "everyone's shares"}</div>
+    <div class="card">${trendChart(month, person)}</div>
+    <div class="section-title">Categories · ${esc(whose)}</div>
+    <div class="card">${categories.length
+      ? bars(categories, person ? COLOR[person] : "#6250d6", (c) => `data-action="category-sheet" data-category="${esc(c.name)}"`)
+      : `<span class="muted">Nothing yet.</span>`}</div>
+    ${categories.length ? `<p class="muted small" style="margin:6px 4px 0">Tap a category to see its products.</p>` : ""}
     <div class="section-title">Top stores · household</div>
     <div class="card">${p.stores.length ? bars(p.stores, "#6250d6") : `<span class="muted">Nothing yet.</span>`}</div>`;
 }
@@ -1058,7 +1165,11 @@ document.addEventListener("click", async (e) => {
     closeSheet();
     render();
   }
-  else if (a === "receipts-payer") { S.receiptsFilter.payer = el.dataset.payer; render(); }
+  else if (a === "category-sheet") {
+    const scope = S.statsScope || S.data.me || "all";
+    categorySheet(el.dataset.category, S.statsMonth, scope === "all" ? null : scope);
+  }
+  else if (a === "receipts-who") { S.receiptsFilter.who = el.dataset.who; render(); }
   else if (a === "pick-photo") { document.getElementById(el.dataset.capture ? "photo-camera" : "photo-gallery").click(); }
   else if (a === "cancel-scan") { S.scan = null; location.hash = "#/add"; }
   else if (a === "retry-scan") { if (S.scan) startScan(S.scan.file); }

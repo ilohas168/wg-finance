@@ -160,6 +160,7 @@ a { color: var(--accent); text-decoration: none; }
 .list-item:active { background: var(--surface-2); }
 .list-item .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list-item .meta { font-size: 0.82rem; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list-item .meta.match { color: var(--accent); }
 .day-header { font-size: 0.8rem; font-weight: 650; color: var(--ink-3); margin: 18px 4px 6px; }
 .empty { text-align: center; color: var(--ink-3); padding: 32px 16px; }
 .empty .big { font-size: 2.4rem; }
@@ -244,6 +245,15 @@ a { color: var(--accent); text-decoration: none; }
 /* ---------- Bars (stats) ---------- */
 .bar-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; font-size: 0.9rem; }
 .bar-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+.bar-btn { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.bar-btn:active { background: var(--surface-2); }
+.bar-btn .chev, .tile-btn .chev { color: var(--accent); font-weight: 700; }
+details.product > summary { list-style: none; }
+details.product > summary::-webkit-details-marker { display: none; }
+details.product + details.product { border-top: 1px solid var(--line); }
+details.product[open] > summary { background: var(--surface-2); }
+.buy { display: flex; justify-content: space-between; gap: 10px; padding: 8px 14px 8px 28px; font-size: 0.85rem; color: var(--ink-2); }
+.buy + .buy { border-top: 1px dashed var(--line); }
 .bar { height: 12px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
 .bar > div { height: 100%; border-radius: 6px; background: var(--c, #6250d6); }
 .scope-switch { margin: 22px 0 -8px; }
