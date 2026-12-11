@@ -13,7 +13,7 @@ const CATEGORIES = ["Food", "Drink", "Toiletries", "Household", "General"];
 const METHODS = ["Twint", "Bank Transfer", "Cash"];
 const REFRESH_AFTER_MS = 60_000;
 // Shown in Settings so you can check the phone runs the latest version.
-const APP_VERSION = "18";
+const APP_VERSION = "19";
 
 const S = {
   token: localStorage.getItem("wg.token"),
@@ -97,7 +97,7 @@ async function api(path, { method = "GET", body, form } = {}) {
   try {
     res = await fetch(path, { method, headers, body: form || (body ? JSON.stringify(body) : undefined) });
   } catch {
-    throw new Error("No connection. Check your internet and try again.");
+    throw Object.assign(new Error("No connection. Check your internet and try again."), { network: true });
   }
   let payload = null;
   try { payload = await res.json(); } catch { /* empty body */ }
@@ -111,7 +111,7 @@ async function api(path, { method = "GET", body, form } = {}) {
   if (!res.ok) {
     const detail = payload?.detail;
     const message = Array.isArray(detail) ? detail.map((d) => d.msg).join(", ") : detail;
-    throw new Error(message || `Something went wrong (${res.status}).`);
+    throw Object.assign(new Error(message || `Something went wrong (${res.status}).`), { status: res.status });
   }
   return payload;
 }
@@ -671,15 +671,32 @@ async function compressImage(file) {
   throw new Error("The photo is too large. Try again with a closer, simpler shot.");
 }
 
+// Right after the camera or photo picker closes, iPhones often drop the
+// first request ("Load failed"), and the server or receipt reader can have a
+// passing hiccup (502/503/504). Try up to 3 times before showing an error.
+async function uploadForParsing(blob, file) {
+  const waits = [800, 2000];
+  for (let attempt = 0; ; attempt++) {
+    const form = new FormData();
+    form.append("file", blob, "receipt.jpg");
+    try {
+      return await api("/api/parse", { method: "POST", form });
+    } catch (err) {
+      const passing = err.network || [502, 503, 504].includes(err.status);
+      if (!passing || attempt >= waits.length || !S.scan || S.scan.file !== file) throw err;
+      await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+      if (!S.scan || S.scan.file !== file) throw err; // cancelled meanwhile
+    }
+  }
+}
+
 async function startScan(file) {
   S.scan = { file, preview: URL.createObjectURL(file), error: null };
   location.hash = "#/scan";
   render();
   try {
     const blob = await compressImage(file);
-    const form = new FormData();
-    form.append("file", blob, "receipt.jpg");
-    const parsed = await api("/api/parse", { method: "POST", form });
+    const parsed = await uploadForParsing(blob, file);
     if (!S.scan || S.scan.file !== file) return; // cancelled meanwhile
     S.draft = {
       mode: "receipt", id: null, store: parsed.store || "", date: parsed.date || todayISO(),
