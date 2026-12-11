@@ -113,3 +113,40 @@ def test_parse_fixes_a_month_first_date_from_the_model(monkeypatch):
     receipt = vision_line_items.parse_itemized_receipt(b"\xff\xd8\xffjpeg")
 
     assert receipt.date == "2026-11-07"
+
+
+def _client_answering(answers, calls):
+    """A fake Groq client that returns (or raises) one answer per request."""
+    class Completions:
+        @staticmethod
+        def create(**kwargs):
+            calls.append(kwargs)
+            answer = answers[len(calls) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+
+
+GOOD = json.dumps({"merchant": "Coop", "date": "2026-12-01", "total_amount": 2.0,
+                   "items": [{"name": "Brot", "price": 2.0, "qty": 1, "category": "Food", "beneficiary": "ALL"}]})
+
+
+def test_broken_json_from_the_model_is_retried_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(vision_line_items, "_get_client", lambda: _client_answering(['{"merchant": "Co', GOOD], calls))
+    receipt = vision_line_items.parse_itemized_receipt(b"\xff\xd8\xffimg")
+    assert receipt.merchant == "Coop" and len(calls) == 2
+
+
+def test_two_broken_answers_give_a_value_error(monkeypatch):
+    calls = []
+    monkeypatch.setattr(vision_line_items, "_get_client", lambda: _client_answering(["", "not json"], calls))
+    try:
+        vision_line_items.parse_itemized_receipt(b"\xff\xd8\xffimg")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError")
+    assert len(calls) == 2

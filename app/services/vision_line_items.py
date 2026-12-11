@@ -224,8 +224,25 @@ def parse_itemized_receipt(image_bytes: bytes) -> ItemizedReceipt:
     """
     # Preserve the uploaded image exactly; base64 is only the API transport format.
     image_url = _image_data_url(image_bytes)
+    client = _get_client()
+    # The model now and then returns broken or incomplete JSON (Groq then
+    # answers 400 "json_validate_failed"); a second request almost always
+    # works, so try once more before giving up. Network errors, 429 and 5xx
+    # are already retried by the Groq client itself.
+    for attempt in (1, 2):
+        try:
+            return _parse_once(client, image_url)
+        except (ValueError, groq.BadRequestError) as exc:  # ValidationError is a ValueError
+            if attempt == 2:
+                raise ValueError(str(exc).splitlines()[0]) from exc
+            logger.warning("vision_line_items: attempt 1 failed (%s); retrying", exc)
+    raise AssertionError("unreachable")
+
+
+def _parse_once(client: groq.Groq, image_url: str) -> ItemizedReceipt:
+    """One model request, validated into an ItemizedReceipt."""
     logger.info("vision_line_items: parsing with '%s'", _VISION_MODEL)
-    response = _get_client().chat.completions.create(
+    response = client.chat.completions.create(
         model=_VISION_MODEL,
         messages=[
             {"role": "system", "content": _SYSTEM_PROMPT},
